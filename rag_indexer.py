@@ -19,8 +19,12 @@ DEFAULT_DOCS_DIR = os.path.join(BASE_DIR, "docs")
 INDEX_STATE_FILE = os.path.join(DB_DIR, "index_state.json")
 
 class RAGIndexer:
-    def __init__(self, collection_name="mcp_knowledge"):
-        self.chroma_client = chromadb.PersistentClient(path=DB_DIR)
+    def __init__(self, db_path=None, collection_name="mcp_knowledge"):
+        self.db_path = db_path or os.path.join(os.path.dirname(__file__), "db")
+        os.makedirs(self.db_path, exist_ok=True)
+        self.index_state_file = os.path.join(self.db_path, "index_state.json")
+        
+        self.chroma_client = chromadb.PersistentClient(path=self.db_path)
         
         # Use sentence-transformers for local embeddings
         self.embedding_function = embedding_functions.SentenceTransformerEmbeddingFunction(model_name="all-MiniLM-L6-v2")
@@ -33,9 +37,9 @@ class RAGIndexer:
 
     def _load_index_state(self):
         """Loads the incremental indexing state."""
-        if os.path.exists(INDEX_STATE_FILE):
+        if os.path.exists(self.index_state_file):
             try:
-                with open(INDEX_STATE_FILE, "r", encoding="utf-8") as f:
+                with open(self.index_state_file, "r", encoding="utf-8") as f:
                     return json.load(f)
             except Exception as e:
                 logging.error(f"Failed to load index state: {e}")
@@ -43,9 +47,9 @@ class RAGIndexer:
 
     def _save_index_state(self):
         """Saves the incremental indexing state to disk."""
-        os.makedirs(DB_DIR, exist_ok=True)
+        os.makedirs(self.db_path, exist_ok=True)
         try:
-            with open(INDEX_STATE_FILE, "w", encoding="utf-8") as f:
+            with open(self.index_state_file, "w", encoding="utf-8") as f:
                 json.dump(self.index_state, f, indent=4)
         except Exception as e:
             logging.error(f"Failed to save index state: {e}")
@@ -179,11 +183,25 @@ class RAGIndexer:
         except Exception as e:
             return f"Error indexing {file_path}: {e}"
 
-    def index_directory(self, dir_path=None, force=False):
+    def index_directory(self, dir_path=None, force=False, force_recovery=False):
         """
         Walks a directory and indexes files incrementally.
         Defaults to the self-contained 'docs/' folder if dir_path is entirely omitted.
+        
+        Args:
+            dir_path: Path to index. Defaults to docs/ folder
+            force: Force re-index all files even if unchanged
+            force_recovery: Auto-detect and fix index inconsistencies before indexing
         """
+        # Auto-recovery: detect and fix inconsistencies
+        if force_recovery:
+            health = self.check_index_health()
+            if health["chroma_count"] == 0 and health["state_chunks_recorded"] > 0:
+                logging.warning("Recovery mode: Detected inconsistency, clearing state for clean reindex")
+                self.index_state.clear()
+                self._save_index_state()
+                force = True  # Force reindex after clearing state
+        
         if not dir_path:
             dir_path = DEFAULT_DOCS_DIR
             
@@ -220,3 +238,81 @@ class RAGIndexer:
         except Exception as e:
             logging.error(f"Error during search: {e}")
             return None
+    def check_index_health(self):
+        """
+        Verifies if the index_state.json and ChromaDB are synchronized.
+        Returns diagnostics and recommendations.
+        """
+        chroma_count = self.collection.count()
+        state_total = sum(entry.get("chunks", 0) for entry in self.index_state.values())
+        
+        is_synchronized = (chroma_count > 0 and state_total > 0) or (chroma_count == 0 and state_total == 0)
+        
+        diagnosis = {
+            "chroma_count": chroma_count,
+            "state_chunks_recorded": state_total,
+            "state_files_recorded": len(self.index_state),
+            "synchronized": is_synchronized,
+            "timestamp": datetime.now().isoformat()
+        }
+        
+        if chroma_count == 0 and state_total > 0:
+            diagnosis["warning"] = "INDEX INCONSISTENCY: index_state.json has records but ChromaDB is empty"
+            diagnosis["recommendation"] = "Run: indexer.force_recovery() or indexer.index_directory(force_recovery=True)"
+        elif chroma_count > 0 and state_total == 0:
+            diagnosis["warning"] = "INDEX INCONSISTENCY: ChromaDB has data but index_state.json is empty"
+            diagnosis["recommendation"] = "Run: indexer.reset_index() and reindex"
+        elif not is_synchronized:
+            diagnosis["warning"] = "INDEX POSSIBLY CORRUPTED"
+            diagnosis["recommendation"] = "Run: indexer.reset_index() and full reindex"
+        else:
+            diagnosis["status"] = "HEALTHY"
+        
+        logging.info(f"Index Health: {diagnosis}")
+        return diagnosis
+
+    def force_recovery(self):
+        """
+        Auto-detects and fixes index inconsistencies.
+        If index_state.json has records but ChromaDB is empty, forces reindexing.
+        """
+        health = self.check_index_health()
+        
+        if health["chroma_count"] == 0 and health["state_chunks_recorded"] > 0:
+            logging.warning("Detected inconsistency: Forcing full reindex to recover...")
+            self.index_state.clear()
+            self._save_index_state()
+            return self.index_directory(force=True)
+        elif health["status"] == "HEALTHY":
+            logging.info("Index is already healthy, no recovery needed")
+            return "Index is healthy"
+        else:
+            logging.error("Index corruption detected, manual reset recommended")
+            return "Index corruption detected. Run reset_index() for full rebuild."
+
+    def reset_index(self):
+        """
+        Completely clears ChromaDB and index_state.json for a fresh start.
+        Use this when you want to rebuild the entire index from scratch.
+        """
+        try:
+            # Clear ChromaDB
+            self.chroma_client.delete_collection(name="mcp_knowledge")
+            # Reinitialize collection
+            self.collection = self.chroma_client.get_or_create_collection(
+                name="mcp_knowledge",
+                embedding_function=self.embedding_function
+            )
+            logging.info("ChromaDB cleared")
+        except Exception as e:
+            logging.error(f"Error clearing ChromaDB: {e}")
+        
+        try:
+            # Clear index state
+            self.index_state.clear()
+            self._save_index_state()
+            logging.info("index_state.json cleared")
+        except Exception as e:
+            logging.error(f"Error clearing index state: {e}")
+        
+        return "Index reset complete. You can now rebuild with: indexer.index_directory()"

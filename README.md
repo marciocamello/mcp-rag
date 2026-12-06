@@ -153,11 +153,212 @@ Python version is locked to 3.11 via `.python-version` file. Modify if needed.
 
 Embedding model: `all-MiniLM-L6-v2` (configurable in rag_indexer.py)
 
+## Index Maintenance & Troubleshooting
+
+### Common Issue: Empty Search Results
+
+If searches return no results but documentation exists in `docs/`:
+
+```python
+from rag_indexer import RAGIndexer
+
+indexer = RAGIndexer()
+
+# Check index health
+status = indexer.check_index_health()
+print(status)
+
+# If inconsistent (ChromaDB empty but state file has records):
+indexer.force_recovery()  # Auto-fixes and reindexes
+
+# Or manually rebuild from scratch:
+indexer.reset_index()
+indexer.index_directory()  # Full reindex of docs/
+```
+
+### MCP Tool Health Check
+
+Add to your IDE prompt template:
+
+```
+@mcp-rag check index health
+
+# If response shows inconsistency:
+@mcp-rag rebuild index with recovery
+```
+
+### Parameters
+
+- **force_recovery=True**: Auto-detects and fixes index inconsistencies before reindexing
+- **force=True**: Force re-index all files regardless of modification time
+- **reset_index()**: Clears everything for a clean rebuild
+
 ## Notes
 
 - The knowledge base is self-contained in the `db/` folder
 - Indexing tracks file modification times to support resumable operations
 - ChromaDB uses persistent SQLite storage
+- Use `force_recovery()` if ChromaDB becomes out-of-sync with `index_state.json`
+
+## NotebookLM Integration
+
+Generate content (podcasts, videos, quizzes, flashcards, slides) from your knowledge base using Google NotebookLM.
+
+### Available Tools
+
+#### 1. notebooklm_create_notebook
+
+Create a new NotebookLM notebook for content generation.
+
+```json
+{
+  "name": "My Research Project"
+}
+```
+
+**Response:**
+
+```json
+{
+  "success": true,
+  "notebook_id": "xyz123",
+  "name": "My Research Project"
+}
+```
+
+#### 2. notebooklm_add_source
+
+Add sources (URLs, PDFs, files) to a notebook.
+
+```json
+{
+  "notebook_id": "xyz123",
+  "source_path": "https://example.com"
+}
+```
+
+Or for local files:
+
+```json
+{
+  "notebook_id": "xyz123",
+  "source_path": "/path/to/document.pdf"
+}
+```
+
+#### 3. notebooklm_chat
+
+Ask questions about notebook contents.
+
+```json
+{
+  "notebook_id": "xyz123",
+  "question": "What are the key concepts?"
+}
+```
+
+#### 4. notebooklm_generate_content
+
+Generate content from sources.
+
+```json
+{
+  "notebook_id": "xyz123",
+  "content_type": "audio",
+  "instructions": "make it engaging"
+}
+```
+
+**Content types:** `audio`, `video`, `quiz`, `flashcards`, `slide_deck`
+
+#### 5. notebooklm_download_artifact
+
+Download generated content locally.
+
+```json
+{
+  "notebook_id": "xyz123",
+  "artifact_type": "audio",
+  "output_path": "./podcast.mp3"
+}
+```
+
+#### 6. notebooklm_list_notebooks
+
+List all your NotebookLM notebooks.
+
+```json
+{}
+```
+
+### Setup
+
+#### Authentication
+
+First time setup requires browser login:
+
+```bash
+notebooklm login
+```
+
+Or authenticate via Python:
+
+```python
+from notebooklm_integration import get_notebooklm_integration
+
+nlm = await get_notebooklm_integration()
+# Opens browser for authentication
+```
+
+#### Example Workflow
+
+```python
+import asyncio
+from notebooklm_integration import get_notebooklm_integration
+
+async def create_podcast():
+    nlm = await get_notebooklm_integration()
+
+    # Create notebook
+    nb = await nlm.create_notebook("Research Project")
+    notebook_id = nb["notebook_id"]
+
+    # Add sources
+    await nlm.add_url_source(notebook_id, "https://example.com")
+    await nlm.add_file_source(notebook_id, "./document.pdf")
+
+    # Chat with sources
+    result = await nlm.chat(notebook_id, "Summarize key points")
+    print(result["answer"])
+
+    # Generate audio podcast
+    await nlm.generate_audio(notebook_id, instructions="Deep dive format")
+
+    # Download to local file
+    await nlm.download_artifact(notebook_id, "audio", "./podcast.mp3")
+
+asyncio.run(create_podcast())
+```
+
+### Features
+
+- ✅ Create and manage notebooks
+- ✅ Add multiple source types (URLs, PDFs, files, Google Drive)
+- ✅ Chat with sources (Q&A)
+- ✅ Generate audio (4 formats, 3 lengths, 50+ languages)
+- ✅ Generate videos (2 formats, 9 visual styles)
+- ✅ Generate quizzes (configurable difficulty)
+- ✅ Generate flashcards
+- ✅ Generate slide decks (PDF/PPTX)
+- ✅ Download artifacts locally
+- ✅ Batch processing via Python API
+
+### Use Cases
+
+📚 **Research Automation** - Auto-import sources and generate summaries
+🎙️ **Content Generation** - Create podcasts from documentation
+📖 **Learning Materials** - Generate quizzes and flashcards
+📊 **Presentations** - Auto-create slide decks
 
 ## Integration with AI Tools
 

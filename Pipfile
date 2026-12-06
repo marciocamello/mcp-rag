@@ -16,6 +16,10 @@ markdown = "*"
 pillow = "*"
 pytesseract = "*"
 beautifulsoup4 = "*"
+python-dotenv = "*"
+notebooklm-py = {extras = ["browser"], version = "*"}
 
 [requires]
 python_version = "3.11"
+
+[dev-packages]
